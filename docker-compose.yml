@@ -1,0 +1,80 @@
+version: "3.9"
+
+services:
+  # -------------------------------------------------------------------------
+  # Redis: in-memory store for profiles, session data, and rec cache
+  # -------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: recommender_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes   # Enable persistence
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # FastAPI recommendation API
+  # -------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: recommender_api
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=sqlite:///./data/recommender.db
+      - APP_ENV=production
+      - LOG_LEVEL=INFO
+      - CACHE_TTL_SECONDS=300
+      - SESSION_TTL_SECONDS=1800
+      - TOP_K_RECOMMENDATIONS=10
+      - COLLAB_WEIGHT=0.5
+      - CONTENT_WEIGHT=0.3
+      - POPULARITY_WEIGHT=0.2
+    volumes:
+      - ./data:/app/data          # Persist SQLite DB outside the container
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # -------------------------------------------------------------------------
+  # Streamlit demo UI
+  # -------------------------------------------------------------------------
+  streamlit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: recommender_ui
+    command: >
+      streamlit run streamlit_app/app.py
+        --server.port=8501
+        --server.address=0.0.0.0
+        --server.headless=true
+        --browser.gatherUsageStats=false
+    ports:
+      - "8501:8501"
+    environment:
+      - API_URL=http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+    driver: local
